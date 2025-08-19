@@ -1,0 +1,452 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>火箭星星收集：閃避行星 + 射擊！</title>
+  <style>
+    :root{
+      --bg:#05070c; --fg:#e8f0ff; --accent:#4fd1c5; --danger:#ff6b6b; --gold:#ffd166;
+    }
+    html,body{height:100%;}
+    body{
+      margin:0; background:radial-gradient(1200px 800px at 70% -10%, #0c1230 0%, var(--bg) 60%);
+      color:var(--fg); font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, Helvetica, Arial, Noto Sans, "Apple Color Emoji","Segoe UI Emoji";
+      display:flex; align-items:center; justify-content:center; overflow:hidden;
+    }
+    .game-wrap{position:relative; width:min(92vw, 820px); height:min(92vh, 1200px); aspect-ratio:9/16;}
+    canvas{width:100%; height:100%; display:block; border-radius:18px; box-shadow:0 10px 35px rgba(0,0,0,.5); background:linear-gradient(#02040a,#030915 60%, #050b18);} 
+    .hud{position:absolute; inset:0; pointer-events:none;}
+    .row{display:flex; gap:10px; align-items:center;}
+    .topbar{position:absolute; top:10px; left:10px; right:10px; display:flex; justify-content:space-between; align-items:center; font-weight:600; text-shadow:0 1px 2px rgba(0,0,0,.6)}
+    .pill{background:rgba(255,255,255,.07); border:1px solid rgba(255,255,255,.15); border-radius:999px; padding:6px 12px; display:flex; align-items:center; gap:8px}
+    .heart{color:var(--danger);}
+    .star{color:var(--gold)}
+    .overlay{position:absolute; inset:0; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:18px; background:linear-gradient(to bottom, rgba(0,0,0,.35), rgba(0,0,0,.55));}
+    .overlay h1{margin:0; font-size:clamp(22px, 4.5vw, 40px)}
+    .overlay p{margin:0; opacity:.9}
+    .btn{pointer-events:auto; cursor:pointer; background:var(--accent); border:none; color:#042b2b; font-weight:800; padding:12px 18px; border-radius:14px; font-size:16px; box-shadow:0 6px 16px rgba(0,0,0,.35)}
+    .btn.secondary{background:transparent; border:1px solid rgba(255,255,255,.2); color:var(--fg)}
+    .controls{position:absolute; inset:auto 0 12px 0; display:flex; justify-content:space-between; gap:10px; padding:0 10px;}
+    .cbtn{pointer-events:auto; touch-action:manipulation; user-select:none; -webkit-user-select:none; width:80px; height:80px; border-radius:16px; background:rgba(255,255,255,.06); border:1px solid rgba(255,255,255,.18); color:var(--fg); display:flex; align-items:center; justify-content:center; font-size:22px; box-shadow:0 10px 24px rgba(0,0,0,.35)}
+    .cbtn:active{transform:translateY(1px);}
+    .right-controls{display:flex; gap:10px}
+    @media (min-width: 860px){ .controls{display:none;} }
+    .hint{position:absolute; left:50%; transform:translateX(-50%); bottom:8px; font-size:12px; opacity:.7}
+  </style>
+</head>
+<body>
+  <div class="game-wrap" id="wrap">
+    <canvas id="game" width="540" height="960" aria-label="火箭星星收集"></canvas>
+    <div class="hud">
+      <div class="topbar">
+        <div class="pill row" id="lives">❤❤❤</div>
+        <div class="row" style="gap:12px">
+          <div class="pill" id="stars">✦ 0 / 10</div>
+          <div class="pill" id="timer">⏱ 60</div>
+        </div>
+      </div>
+      <div class="overlay" id="menu">
+        <h1>火箭星星收集</h1>
+        <p>← → 移動、空白鍵射擊（手機請用下方按鈕）</p>
+        <div class="row">
+          <button class="btn" id="startBtn">開始遊戲</button>
+          <button class="btn secondary" id="howBtn">玩法說明</button>
+        </div>
+        <div class="hint">1 分內收集 10 顆星星；被行星撞到會扣 1 命（共 3 命）。</div>
+      </div>
+      <div class="controls">
+        <button class="cbtn" id="leftBtn">⟵</button>
+        <div class="right-controls">
+          <button class="cbtn" id="fireBtn">★</button>
+          <button class="cbtn" id="rightBtn">⟶</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+<script>
+(() => {
+  const canvas = document.getElementById('game');
+  const ctx = canvas.getContext('2d');
+  const wrap = document.getElementById('wrap');
+  // --- UI elements
+  const livesEl = document.getElementById('lives');
+  const starsEl = document.getElementById('stars');
+  const timerEl = document.getElementById('timer');
+  const menu = document.getElementById('menu');
+  const startBtn = document.getElementById('startBtn');
+  const howBtn = document.getElementById('howBtn');
+  const leftBtn = document.getElementById('leftBtn');
+  const rightBtn = document.getElementById('rightBtn');
+  const fireBtn = document.getElementById('fireBtn');
+
+  // --- Game constants
+  const TARGET_STARS = 10;
+  const GAME_TIME = 60; // seconds
+  const MAX_LIVES = 3;
+  const MOVE_SPEED = 6; // px per frame
+  const BULLET_SPEED = 11;
+  const STAR_SPAWN_EVERY = [650, 1000];
+  const PLANET_SPAWN_EVERY = [900, 1300];
+  const MAX_PLANETS = 6; // 控制密度
+  const MAX_STARS = 12;
+  const PLANET_TYPES = [
+    { r:18, speed:2.8, hp:1 },    // 小：快、易破
+    { r:26, speed:2.2, hp:2 },    // 中
+    { r:36, speed:1.7, hp:3 },    // 大：慢、硬
+  ];
+
+  // --- State
+  let state;
+  let raf = 0;
+  let pressed = new Set();
+  let leftHeld=false, rightHeld=false;
+
+  function resetState(){
+    state = {
+      running:false,
+      timeLeft: GAME_TIME,
+      lives: MAX_LIVES,
+      stars: 0,
+      rocket: { x: canvas.width/2, y: canvas.height-90, w: 36, h: 60, vx:0 },
+      bullets: [],
+      starsArr: [],
+      planets: [],
+      lastStar: 0,
+      lastPlanet: 0,
+      lastFire: 0,
+    };
+    updateHUD();
+  }
+
+  // --- Resize to keep crisp pixels
+  function fitCanvas(){
+    const r = wrap.getBoundingClientRect();
+    const scale = window.devicePixelRatio || 1;
+    canvas.width = Math.floor(r.width * scale);
+    canvas.height = Math.floor(r.height * scale);
+    ctx.setTransform(scale,0,0,scale,0,0);
+  }
+  new ResizeObserver(fitCanvas).observe(wrap);
+  fitCanvas();
+
+  // --- Helpers
+  function clamp(v,min,max){ return v<min?min:v>max?max:v; }
+  function rnd(a,b){ return Math.random()*(b-a)+a; }
+  function chance(p){ return Math.random()<p; }
+
+  function drawBackground(){
+    // starry bg
+    ctx.save();
+    ctx.fillStyle = '#030915';
+    ctx.fillRect(0,0,canvas.width,canvas.height);
+    // parallax faint stars
+    ctx.globalAlpha = 0.35;
+    for(let i=0;i<40;i++){
+      const x = (i*97)%canvas.width;
+      const y = (i*173)%canvas.height;
+      ctx.fillStyle = i%3? '#ffffff':'#9dd6ff';
+      ctx.fillRect(x, (y + (Date.now()/50+i*17))%canvas.height, 2,2);
+    }
+    ctx.restore();
+  }
+
+  function drawRocket(r){
+    const {x,y,w,h} = r;
+    ctx.save();
+    ctx.translate(x,y);
+    // flame
+    ctx.beginPath();
+    ctx.moveTo(0, h/2);
+    ctx.quadraticCurveTo(0, h/2+18, 0, h/2+32 + Math.sin(Date.now()/80)*6);
+    ctx.strokeStyle = '#ffb703'; ctx.lineWidth = 6; ctx.lineCap='round';
+    ctx.stroke();
+    // body
+    ctx.fillStyle = '#e2edf7';
+    roundRect(-w/2,-h/2,w,h,10);
+    ctx.fill();
+    // window
+    ctx.fillStyle = '#61dafb';
+    ctx.beginPath(); ctx.arc(0,-6,10,0,Math.PI*2); ctx.fill();
+    // fins
+    ctx.fillStyle = '#ef476f';
+    ctx.beginPath();
+    ctx.moveTo(-w/2,-8); ctx.lineTo(-w/2-10, 8); ctx.lineTo(-w/2, 12); ctx.closePath(); ctx.fill();
+    ctx.beginPath();
+    ctx.moveTo(w/2,-8); ctx.lineTo(w/2+10, 8); ctx.lineTo(w/2, 12); ctx.closePath(); ctx.fill();
+    ctx.restore();
+  }
+
+  function roundRect(x,y,w,h,r){
+    const rr = Math.min(r, w/2, h/2);
+    ctx.beginPath();
+    ctx.moveTo(x+rr,y);
+    ctx.arcTo(x+w,y,x+w,y+h,rr);
+    ctx.arcTo(x+w,y+h,x,y+h,rr);
+    ctx.arcTo(x,y+h,x,y,rr);
+    ctx.arcTo(x,y,x+w,y,rr);
+    ctx.closePath();
+  }
+
+  function drawStar(s){
+    const {x,y,r} = s;
+    ctx.save();
+    ctx.translate(x,y);
+    ctx.rotate((Date.now()/400) % (Math.PI*2));
+    ctx.fillStyle = '#ffd166';
+    starPath(0,0,r,5,0.5);
+    ctx.shadowColor = '#ffd166'; ctx.shadowBlur = 12;
+    ctx.fill();
+    ctx.restore();
+  }
+  function starPath(x,y,r,points,inner){
+    const step = Math.PI/points;
+    ctx.beginPath();
+    for(let i=0;i<points*2;i++){
+      const rad = i%2? r*inner : r;
+      const a = i*step - Math.PI/2;
+      const sx = x + Math.cos(a)*rad;
+      const sy = y + Math.sin(a)*rad;
+      i? ctx.lineTo(sx,sy) : ctx.moveTo(sx,sy);
+    }
+    ctx.closePath();
+  }
+
+  function drawPlanet(p){
+    const {x,y,r,type} = p;
+    const grad = ctx.createRadialGradient(x-r*0.4,y-r*0.6, r*0.2, x,y,r);
+    grad.addColorStop(0, '#c9e4ff');
+    grad.addColorStop(1, ['#6c63ff','#ff7b6b','#5cc09f'][type%3]);
+    ctx.fillStyle = grad;
+    ctx.beginPath(); ctx.arc(x,y,r,0,Math.PI*2); ctx.fill();
+    // rings for some
+    if(type===1){ ctx.strokeStyle = 'rgba(255,255,255,.6)'; ctx.lineWidth=2; ctx.beginPath(); ctx.ellipse(x,y, r+4, r/2+2, .4, 0, Math.PI*2); ctx.stroke(); }
+  }
+
+  function drawBullet(b){
+    ctx.save();
+    ctx.fillStyle = '#9be8ff';
+    ctx.beginPath(); ctx.roundRect(b.x-2, b.y-10, 4, 14, 2); ctx.fill();
+    ctx.restore();
+  }
+
+  // --- Collisions (circle hit)
+  function hitCircle(ax,ay,ar, bx,by,br){
+    const dx=ax-bx, dy=ay-by; return dx*dx+dy*dy <= (ar+br)*(ar+br);
+  }
+
+  // --- Spawning
+  function maybeSpawnStar(t){
+    if(state.starsArr.length>=MAX_STARS) return;
+    if(t - state.lastStar < rnd(...STAR_SPAWN_EVERY)) return;
+    state.lastStar = t;
+    state.starsArr.push({ x:rnd(20, canvas.width-20), y:-20, r:rnd(8,12), vy:rnd(1.2,2.1) });
+  }
+  function maybeSpawnPlanet(t){
+    if(state.planets.length>=MAX_PLANETS) return;
+    if(t - state.lastPlanet < rnd(...PLANET_SPAWN_EVERY)) return;
+    state.lastPlanet = t;
+    const type = (Math.random()*PLANET_TYPES.length)|0;
+    const tp = PLANET_TYPES[type];
+    state.planets.push({ x:rnd(26, canvas.width-26), y:-40, r:tp.r, vy:tp.speed, hp:tp.hp, type });
+  }
+
+  // --- Input
+  window.addEventListener('keydown', (e)=>{
+    if(e.code==='ArrowLeft' || e.code==='KeyA'){ pressed.add('left'); }
+    if(e.code==='ArrowRight' || e.code==='KeyD'){ pressed.add('right'); }
+    if(e.code==='Space'){ e.preventDefault(); fire(); }
+  });
+  window.addEventListener('keyup', (e)=>{
+    if(e.code==='ArrowLeft' || e.code==='KeyA'){ pressed.delete('left'); }
+    if(e.code==='ArrowRight' || e.code==='KeyD'){ pressed.delete('right'); }
+  });
+  // mobile buttons
+  function bindHold(btn, on, off){
+    const start = ()=>{ on(); btn.classList.add('active'); };
+    const end = ()=>{ off(); btn.classList.remove('active'); };
+    btn.addEventListener('mousedown', start); btn.addEventListener('touchstart', (e)=>{ e.preventDefault(); start(); }, {passive:false});
+    ['mouseup','mouseleave','touchend','touchcancel'].forEach(ev=> btn.addEventListener(ev, end));
+  }
+  bindHold(leftBtn, ()=>leftHeld=true, ()=>leftHeld=false);
+  bindHold(rightBtn, ()=>rightHeld=true, ()=>rightHeld=false);
+  fireBtn.addEventListener('click', ()=> fire());
+
+  // --- Firing
+  function fire(){
+    const now = performance.now();
+    if(now - state.lastFire < 180) return; // fire rate limit
+    state.lastFire = now;
+    state.bullets.push({ x: state.rocket.x, y: state.rocket.y-28, vy: -BULLET_SPEED, r:8 });
+  }
+
+  // --- HUD
+  function updateHUD(){
+    livesEl.textContent = '❤'.repeat(state.lives);
+    starsEl.textContent = `✦ ${state.stars} / ${TARGET_STARS}`;
+    timerEl.textContent = `⏱ ${Math.max(0, Math.ceil(state.timeLeft))}`;
+  }
+
+  // --- Game Loop
+  let prev = 0;
+  function loop(t){
+    if(!state.running){ return; }
+    const dt = Math.min(33, t - prev || 16)/1000; // seconds, clamp large gaps
+    prev = t;
+
+    state.timeLeft -= dt;
+    if(state.timeLeft <= 0){
+      state.timeLeft = 0;
+      endGame(state.stars >= TARGET_STARS ? 'win' : 'timeout');
+    }
+
+    // Input -> velocity
+    const r = state.rocket;
+    r.vx = 0;
+    if(pressed.has('left') || leftHeld) r.vx -= MOVE_SPEED;
+    if(pressed.has('right') || rightHeld) r.vx += MOVE_SPEED;
+    r.x = clamp(r.x + r.vx, r.w/2 + 6, canvas.width - r.w/2 - 6);
+
+    // Move bullets
+    state.bullets.forEach(b=> b.y += b.vy);
+    state.bullets = state.bullets.filter(b=> b.y > -20);
+
+    // Spawns
+    maybeSpawnStar(t);
+    maybeSpawnPlanet(t);
+
+    // Move stars
+    for(const s of state.starsArr){ s.y += s.vy; }
+    state.starsArr = state.starsArr.filter(s=> s.y < canvas.height + 20);
+
+    // Move planets
+    for(const p of state.planets){ p.y += p.vy; }
+    state.planets = state.planets.filter(p=> p.y < canvas.height + 80 && p.hp>0);
+
+    // Collisions: rocket vs planets
+    for(const p of state.planets){
+      if(hitCircle(r.x, r.y, Math.max(r.w,r.h)/2.5, p.x, p.y, p.r)){
+        p.hp = 0; // bounce off (removed)
+        state.lives -= 1;
+        if(state.lives <= 0){ endGame('dead'); break; }
+      }
+    }
+
+    // Collisions: rocket vs stars
+    for(const s of state.starsArr){
+      if(hitCircle(r.x, r.y, Math.max(r.w,r.h)/3, s.x, s.y, s.r)){
+        s.y = canvas.height + 100; // mark for removal
+        state.stars += 1; if(state.stars >= TARGET_STARS){ endGame('win'); }
+      }
+    }
+
+    // Collisions: bullets vs planets
+    for(const b of state.bullets){
+      for(const p of state.planets){
+        if(p.hp>0 && hitCircle(b.x,b.y,6, p.x,p.y,p.r)){
+          b.y = -9999; // remove bullet
+          p.hp -= 1;
+          break;
+        }
+      }
+    }
+
+    // Render
+    drawBackground();
+    // ground glow
+    ctx.save();
+    const grad = ctx.createRadialGradient(r.x, canvas.height-20, 10, r.x, canvas.height-40, 120);
+    grad.addColorStop(0,'rgba(79,209,197,.25)'); grad.addColorStop(1,'rgba(79,209,197,0)');
+    ctx.fillStyle = grad; ctx.fillRect(0, canvas.height-160, canvas.width, 160); ctx.restore();
+
+    state.starsArr.forEach(drawStar);
+    state.planets.forEach(drawPlanet);
+    state.bullets.forEach(drawBullet);
+    drawRocket(r);
+
+    updateHUD();
+
+    raf = requestAnimationFrame(loop);
+  }
+
+  function endGame(reason){
+    state.running = false;
+    cancelAnimationFrame(raf);
+    updateHUD();
+    let title = '', msg='';
+    if(reason==='win'){ title='勝利！'; msg = '你在 1 分鐘內收集到足夠的星星！'; }
+    else if(reason==='timeout'){ title='時間到'; msg='沒在時限內收集 10 顆星星，下次再試！'; }
+    else if(reason==='dead'){ title='遊戲結束'; msg='生命值歸零啦！避開行星或把它們打爆！'; }
+    showMenu(title, msg);
+  }
+
+  function showMenu(title, msg){
+    menu.innerHTML = `
+      <h1>${title}</h1>
+      <p>${msg}</p>
+      <div class="row">
+        <button class="btn" id="restartBtn">再玩一次</button>
+        <button class="btn secondary" id="howBtn2">玩法說明</button>
+      </div>`;
+    menu.style.display = 'flex';
+    document.getElementById('restartBtn').addEventListener('click', startGame);
+    document.getElementById('howBtn2').addEventListener('click', showHowTo);
+  }
+
+  function showHowTo(){
+    menu.innerHTML = `
+      <h1>玩法說明</h1>
+      <div style="max-width:520px; text-align:center; line-height:1.6; opacity:.95">
+        目標：<b>60 秒</b>內收集 <b>${TARGET_STARS}</b> 顆星星。<br>
+        操作：鍵盤 <b>← →</b> 移動、<b>空白鍵</b> 射擊。手機請用下方按鈕。<br>
+        規則：火箭共有 <b>${MAX_LIVES}</b> 條命，被行星撞到扣 1 命。<br>
+        你可以射擊把行星打爆（大顆的需要更多子彈）。<br>
+        行星會分批出現，不會太密集，但仍請小心！
+      </div>
+      <div class="row">
+        <button class="btn" id="backBtn">返回</button>
+        <button class="btn" id="playBtn">開始遊戲</button>
+      </div>`;
+    const backBtn = document.getElementById('backBtn');
+    const playBtn = document.getElementById('playBtn');
+    backBtn.addEventListener('click', ()=> landing());
+    playBtn.addEventListener('click', startGame);
+  }
+
+  function landing(){
+    menu.innerHTML = `
+      <h1>火箭星星收集</h1>
+      <p>← → 移動、空白鍵射擊（手機請用下方按鈕）</p>
+      <div class="row">
+        <button class="btn" id="startBtn2">開始遊戲</button>
+        <button class="btn secondary" id="howBtn3">玩法說明</button>
+      </div>
+      <div class="hint">1 分內收集 ${TARGET_STARS} 顆星星；被行星撞到會扣 1 命（共 ${MAX_LIVES} 命）。</div>`;
+    document.getElementById('startBtn2').addEventListener('click', startGame);
+    document.getElementById('howBtn3').addEventListener('click', showHowTo);
+  }
+
+  function startGame(){
+    resetState();
+    menu.style.display = 'none';
+    state.running = true; prev = performance.now();
+    cancelAnimationFrame(raf);
+    raf = requestAnimationFrame(loop);
+  }
+
+  // initial landing
+  startBtn.addEventListener('click', startGame);
+  howBtn.addEventListener('click', showHowTo);
+
+  // prevent iOS double-tap zoom on buttons
+  document.addEventListener('touchend', (e)=>{
+    const t = e.target; if(t.classList && t.classList.contains('cbtn')) e.preventDefault();
+  }, {passive:false});
+
+  // Kick off
+  resetState();
+})();
+</script>
+</body>
+</html>
